@@ -1,4 +1,5 @@
 import WalletInfo from "./ui/components/WalletInfo";
+import WalletTransactions from "./ui/components/WalletTransactions";
 
 export default function Home() {
   return (
@@ -9,6 +10,7 @@ export default function Home() {
       </section>
 
       <WalletInfo />
+      <WalletTransactions />
     </main>
   );
 }
