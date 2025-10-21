@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
-import { LAMPORTS_PER_SOL } from "@solana/web3.js";
+import { AccountInfo, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
 
 export default function WalletInfo() {
     const { connection } = useConnection();
@@ -12,35 +12,87 @@ export default function WalletInfo() {
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
+    // Track mounted status to avoid setting state after unmount
+    const mountedRef = useRef(true);
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+        };
+    }, []);
+
     const address = useMemo(() => (publicKey ? publicKey.toBase58() : null), [publicKey]);
     const shortAddress = useMemo(() => {
         if (!address) return null;
         return `${address.slice(0, 4)}...${address.slice(-4)}`;
     }, [address]);
 
+    const setSafeState = useCallback(<T,>(setter: (v: T) => void, value: T) => {
+        if (mountedRef.current) setter(value);
+    }, []);
+
     const fetchBalance = useCallback(async () => {
         if (!publicKey) {
-            setBalanceSol(null);
-            setError(null);
+            setSafeState(setBalanceSol, null);
+            setSafeState(setError, null);
             return;
         }
-        setLoading(true);
-        setError(null);
+        setSafeState(setLoading, true);
+        setSafeState(setError, null);
         try {
             const lamports = await connection.getBalance(publicKey, { commitment: "confirmed" });
-            setBalanceSol(lamports / LAMPORTS_PER_SOL);
+            setSafeState(setBalanceSol, lamports / LAMPORTS_PER_SOL);
         } catch (e: any) {
-            setError(e?.message ?? "Failed to fetch balance");
-            setBalanceSol(null);
+            setSafeState(setError, e?.message ?? "Failed to fetch balance");
+            setSafeState(setBalanceSol, null);
         } finally {
-            setLoading(false);
+            setSafeState(setLoading, false);
         }
-    }, [connection, publicKey]);
+    }, [connection, publicKey, setSafeState]);
 
+    // Initial/whenever wallet changes, fetch once
     useEffect(() => {
-        // Auto-fetch when a wallet connects or changes
         fetchBalance();
     }, [fetchBalance]);
+
+    // Subscribe to real-time balance updates
+    useEffect(() => {
+        if (!publicKey) return;
+
+        let subId: number | undefined;
+
+        // Helper to parse lamports from account info
+        const updateFromAccountInfo = (info: AccountInfo<Buffer>) => {
+            const lamports = info.lamports ?? 0;
+            setSafeState(setBalanceSol, lamports / LAMPORTS_PER_SOL);
+        };
+
+        (async () => {
+            try {
+                // Do an immediate fetch to have the latest before subscription fires
+                await fetchBalance();
+
+                subId = connection.onAccountChange(
+                    publicKey as PublicKey,
+                    (accountInfo) => {
+                        // Update on each account change notification
+                        updateFromAccountInfo(accountInfo);
+                    },
+                    "confirmed"
+                );
+            } catch (e: any) {
+                setSafeState(setError, e?.message ?? "Failed to subscribe to balance changes");
+            }
+        })();
+
+        return () => {
+            // Cleanup when component unmounts
+            // ALWAYS return cleanup function from useEffect
+            if (subId !== undefined) {
+                connection.removeAccountChangeListener(subId).catch(() => {});
+            }
+        };
+    }, [connection, publicKey, fetchBalance, setSafeState]);
 
     return (
         <section className="p-4 border rounded-lg bg-white/50 dark:bg-black/20">
